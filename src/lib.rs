@@ -1,6 +1,7 @@
 pub mod app;
 pub mod config;
 pub mod palettes;
+pub mod pane;
 pub mod placement;
 pub mod remote;
 pub mod shortcut;

@@ -3,6 +3,7 @@ use guake2::remote::{self, APP_ID, ServeError};
 use guake2::{app::App, config};
 use std::process::ExitCode;
 use std::sync::mpsc;
+use winit::platform::x11::EventLoopBuilderExtX11;
 
 const USAGE: &str = "\
 Usage: guake2 [COMMAND]
@@ -59,12 +60,6 @@ fn run() -> Result<(), String> {
         Err(ServeError::Other(e)) => return Err(e),
     };
 
-    // Only X11 clients may place their own windows, so run through XWayland.
-    // SAFETY: the D-Bus worker thread does not touch the environment.
-    unsafe {
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::remove_var("WAYLAND_SOCKET");
-    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
@@ -73,13 +68,19 @@ fn run() -> Result<(), String> {
             .with_transparent(true)
             .with_taskbar(false)
             .with_inner_size([800.0, 400.0]),
+        // Only X11 clients may place their own windows, so run through XWayland.
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_x11();
+        })),
+        // The shell needs Ctrl+C, Ctrl+V and Ctrl+X as plain keys.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native_ext(
         APP_ID,
         options,
         Some(ctx),
-        Box::new(|_| Ok(Box::new(App::new(config, rx, remote)))),
+        Box::new(|cc| Ok(Box::new(App::new(config, rx, remote, &cc.egui_ctx)?))),
     )
     .map_err(|e| e.to_string())
 }

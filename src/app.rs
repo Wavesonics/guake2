@@ -1,6 +1,8 @@
 use crate::config::Config;
+use crate::pane::Pane;
 use crate::placement;
 use crate::remote::{Command, Remote};
+use crate::shortcut::{Action, Keys, text_field_clipboard};
 use crate::visibility::{Change, Visibility};
 use crate::x11;
 use eframe::egui::{self, ViewportCommand, WindowLevel, pos2, vec2};
@@ -17,12 +19,28 @@ pub struct App {
     fullscreen: bool,
     settle: u8,
     had_focus: bool,
+    pane: Pane,
+    next_pane: u64,
+    /// Give the terminal keyboard focus on the next frame.
+    focus_terminal: bool,
+    keys: Keys,
+    actions: Vec<Action>,
     _remote: Remote,
 }
 
 impl App {
-    pub fn new(config: Config, commands: Receiver<Command>, remote: Remote) -> Self {
-        Self {
+    pub fn new(
+        config: Config,
+        commands: Receiver<Command>,
+        remote: Remote,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            pane: Pane::spawn(0, &config, None, ctx)?,
+            next_pane: 1,
+            focus_terminal: false,
+            keys: Keys::default(),
+            actions: vec![],
             visibility: Visibility::new(config.hide_on_focus_loss),
             fullscreen: config.start_fullscreen,
             settle: 0,
@@ -30,6 +48,39 @@ impl App {
             commands,
             config,
             _remote: remote,
+        })
+    }
+
+    fn act(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Copy => self.pane.copy(ctx),
+            Action::Paste => self.pane.paste(ctx),
+            Action::SelectAll => self.pane.select_all(),
+            Action::Search => self.pane.open_search(),
+            Action::Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                self.settle = SETTLE_FRAMES;
+            }
+            Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            _ => {}
+        }
+    }
+
+    fn replace_exited_shell(&mut self, ctx: &egui::Context) {
+        if !self.pane.exited() {
+            return;
+        }
+        match Pane::spawn(self.next_pane, &self.config, None, ctx) {
+            Ok(pane) => {
+                self.pane = pane;
+                self.next_pane += 1;
+                let change = self.visibility.hide();
+                self.apply(ctx, change);
+            }
+            Err(e) => {
+                eprintln!("guake2: {e}");
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
     }
 
@@ -57,6 +108,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
                 self.settle = SETTLE_FRAMES;
+                self.focus_terminal = true;
             }
             Some(Change::Hide) => ctx.send_viewport_cmd(ViewportCommand::Visible(false)),
             None => {}
@@ -108,7 +160,21 @@ impl eframe::App for App {
         while let Ok(command) = self.commands.try_recv() {
             self.command(ctx, command);
         }
+        for action in std::mem::take(&mut self.actions) {
+            self.act(ctx, action);
+        }
         self.watch_focus(ctx);
+        if !self.visibility.visible() && self.pane.pump() {
+            ctx.request_repaint();
+        }
+        self.replace_exited_shell(ctx);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.actions = self.keys.take_actions(&mut input.events, &self.config.shortcuts);
+        if ctx.text_edit_focused() && text_field_clipboard(&mut input.events) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -123,7 +189,6 @@ impl eframe::App for App {
             self.place(&ctx);
             ctx.request_repaint();
         }
-        let alpha = (u16::from(self.config.opacity) * 255 / 100) as u8;
-        ui.painter().rect_filled(ui.max_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
+        self.pane.show(ui, std::mem::take(&mut self.focus_terminal));
     }
 }

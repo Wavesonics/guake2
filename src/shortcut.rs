@@ -1,4 +1,4 @@
-use egui::Key;
+use egui::{Event, Key};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -85,6 +85,64 @@ pub fn find(bindings: &Bindings, mods: Mods, key: Key) -> Option<Action> {
                 || is_shifted_symbol(key) && s.mods == Mods { shift: s.mods.shift, ..mods })
     };
     bindings.iter().find(|(_, all)| all.iter().any(matches)).map(|(action, _)| *action)
+}
+
+/// Finds shortcuts in the input, following Super, which egui only reports as a key.
+#[derive(Debug, Default)]
+pub struct Keys {
+    logo: bool,
+}
+
+impl Keys {
+    /// Removes the shortcuts from `events` and returns what they do.
+    pub fn take_actions(&mut self, events: &mut Vec<Event>, bindings: &Bindings) -> Vec<Action> {
+        let mut actions = vec![];
+        let mut skip_text = false;
+        events.retain(|event| {
+            let after_shortcut = std::mem::take(&mut skip_text);
+            match event {
+                Event::Key { key: Key::SuperLeft | Key::SuperRight, pressed, .. } => {
+                    self.logo = *pressed;
+                }
+                Event::WindowFocused(false) => self.logo = false,
+                Event::Key { key, pressed: true, modifiers: m, .. } => {
+                    let mods = Mods { ctrl: m.ctrl, shift: m.shift, alt: m.alt, logo: self.logo };
+                    if let Some(action) = find(bindings, mods, *key) {
+                        actions.push(action);
+                        skip_text = true;
+                        return false;
+                    }
+                }
+                Event::Text(_) => return !after_shortcut,
+                _ => {}
+            }
+            true
+        });
+        actions
+    }
+}
+
+/// Restores Ctrl+C and Ctrl+X in text fields, since egui's own handling is off for the terminal's
+/// sake. Removes Ctrl+V and returns whether it was there: egui must fetch the clipboard for it.
+pub fn text_field_clipboard(events: &mut Vec<Event>) -> bool {
+    let mut paste = false;
+    events.retain_mut(|event| {
+        if let Event::Key { key, pressed: true, modifiers, .. } = event
+            && modifiers.command_only()
+        {
+            match key {
+                Key::C => *event = Event::Copy,
+                Key::X => *event = Event::Cut,
+                Key::V => {
+                    paste = true;
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        true
+    });
+    paste
 }
 
 macro_rules! actions {
@@ -196,5 +254,50 @@ mod tests {
         for (i, s) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(s), "{s:?} is bound twice");
         }
+    }
+
+    fn key(key: Key, modifiers: egui::Modifiers) -> Event {
+        Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn bound_keys_are_taken_from_the_terminal() {
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        let mut keys = Keys::default();
+        let mut events = vec![key(Key::T, ctrl_shift), key(Key::A, egui::Modifiers::CTRL)];
+        assert_eq!(keys.take_actions(&mut events, &default_bindings()), [Action::NewTab]);
+        assert_eq!(events, [key(Key::A, egui::Modifiers::CTRL)]);
+    }
+
+    #[test]
+    fn super_shortcuts_do_not_type_their_letter() {
+        let none = egui::Modifiers::NONE;
+        let mut keys = Keys::default();
+        keys.take_actions(&mut vec![key(Key::SuperLeft, none)], &default_bindings());
+        let mut events = vec![key(Key::X, none), Event::Text("x".into())];
+        assert_eq!(keys.take_actions(&mut events, &default_bindings()), [Action::ClosePane]);
+        assert_eq!(events, []);
+    }
+
+    #[test]
+    fn super_is_forgotten_when_the_window_loses_focus() {
+        let none = egui::Modifiers::NONE;
+        let mut keys = Keys::default();
+        keys.take_actions(
+            &mut vec![key(Key::SuperLeft, none), Event::WindowFocused(false)],
+            &default_bindings(),
+        );
+        let mut events = vec![key(Key::X, none), Event::Text("x".into())];
+        assert_eq!(keys.take_actions(&mut events, &default_bindings()), []);
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn text_fields_keep_their_clipboard_keys() {
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let mut events = vec![key(Key::C, ctrl), key(Key::X, ctrl), key(Key::V, ctrl)];
+        assert!(text_field_clipboard(&mut events));
+        assert_eq!(events, [Event::Copy, Event::Cut]);
+        assert!(!text_field_clipboard(&mut events));
     }
 }
