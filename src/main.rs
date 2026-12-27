@@ -1,7 +1,7 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu::PresentMode;
+use guake2::app::App;
 use guake2::remote::{self, APP_ID, ServeError};
-use guake2::{app::App, config};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use winit::platform::x11::EventLoopBuilderExtX11;
@@ -47,11 +47,6 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let config = match std::fs::read_to_string(config::path()) {
-        Ok(text) => config::parse(&text)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config::Config::default(),
-        Err(e) => return Err(format!("{}: {e}", config::path().display())),
-    };
     let ctx = egui::Context::default();
     let (tx, rx) = mpsc::channel();
     let wake = ctx.clone();
@@ -84,7 +79,7 @@ fn run() -> Result<(), String> {
         APP_ID,
         options,
         Some(ctx),
-        Box::new(|cc| Ok(Box::new(App::new(config, rx, remote, &cc.egui_ctx)))),
+        Box::new(|cc| Ok(Box::new(App::new(rx, remote, &cc.egui_ctx)))),
     )
     .map_err(|e| e.to_string())
 }

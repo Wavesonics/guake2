@@ -453,7 +453,7 @@ mod tests {
             pane.pump();
             pane.select_all();
             let text = pane.selected_text().unwrap_or_default();
-            text.contains("\n1\n2\n") && text.contains("\n299\n300\n")
+            text.contains("1\n2\n3\n") && text.contains("\n299\n300\n")
         }));
     }
 

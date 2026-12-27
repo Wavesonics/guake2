@@ -1,5 +1,6 @@
 use crate::adjust;
-use crate::config::Config;
+use crate::config::{self, Config, Watcher};
+use crate::font;
 use crate::layout::{Dir, Side};
 use crate::pane::Pane;
 use crate::placement;
@@ -11,10 +12,11 @@ use crate::ui::{self, BarEvent, Rename};
 use crate::visibility::{Change, Visibility};
 use crate::x11;
 use eframe::egui::{self, ViewportCommand, WindowLevel, pos2, vec2};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-/// GNOME places a window itself when it is mapped, so geometry is sent again on these frames.
+/// GNOME places a window itself when it is mapped, and ignores moves that do not fit the old
+/// size, so geometry is sent again on these frames.
 const SETTLE_FRAMES: u8 = 3;
 /// A shell that ends sooner than this is broken, and starting it again would loop.
 const BROKEN_SHELL: Duration = Duration::from_millis(500);
@@ -30,26 +32,38 @@ pub struct App {
     next_pane: u64,
     rename: Option<Rename>,
     notice: Option<String>,
+    /// Shown until the settings file is saved without mistakes.
+    settings_error: Option<String>,
+    saved_settings: Receiver<Result<Config, String>>,
     /// Give the terminal keyboard focus on the next frame.
     focus_terminal: bool,
     keys: Keys,
     actions: Vec<Action>,
     _remote: Remote,
+    _watcher: Option<Watcher>,
 }
 
 impl App {
-    pub fn new(
-        config: Config,
-        commands: Receiver<Command>,
-        remote: Remote,
-        ctx: &egui::Context,
-    ) -> Self {
+    pub fn new(commands: Receiver<Command>, remote: Remote, ctx: &egui::Context) -> Self {
         ctx.set_theme(egui::Theme::Dark);
+        let path = config::path();
+        let (tx, saved_settings) = channel();
+        let wake = ctx.clone();
+        let watcher = config::watch(&path, move |result| {
+            let _ = tx.send(result);
+            wake.request_repaint();
+        });
+        let (config, settings_error) = match config::load(&path) {
+            Ok(config) => (config, None),
+            Err(e) => (Config::default(), Some(settings_message(&e))),
+        };
         let mut app = Self {
             tabs: Tabs::default(),
             next_pane: 0,
             rename: None,
-            notice: None,
+            notice: watcher.as_ref().err().map(|e| format!("Settings will not reload: {e}")),
+            settings_error,
+            saved_settings,
             focus_terminal: false,
             keys: Keys::default(),
             actions: vec![],
@@ -60,9 +74,40 @@ impl App {
             commands,
             config,
             _remote: remote,
+            _watcher: watcher.ok(),
         };
+        app.load_font(ctx);
         app.open_tab(ctx);
         app
+    }
+
+    fn load_font(&mut self, ctx: &egui::Context) {
+        match font::load(&self.config.font) {
+            Some(fonts) => ctx.set_fonts(fonts),
+            None => {
+                ctx.set_fonts(egui::FontDefinitions::default());
+                self.notice = Some(format!("Font \"{}\" was not found.", self.config.font));
+            }
+        }
+    }
+
+    fn settings_saved(&mut self, ctx: &egui::Context, result: Result<Config, String>) {
+        let config = match result {
+            Ok(config) => config,
+            Err(e) => {
+                self.settings_error = Some(settings_message(&e));
+                return;
+            }
+        };
+        self.settings_error = None;
+        let old = std::mem::replace(&mut self.config, config);
+        if self.config.font != old.font {
+            self.load_font(ctx);
+        }
+        self.visibility.set_hide_on_focus_loss(self.config.hide_on_focus_loss);
+        self.apply_to_panes();
+        self.settle = SETTLE_FRAMES;
+        ctx.request_repaint();
     }
 
     /// Starts a shell in the current one's directory, or shows why it cannot.
@@ -337,6 +382,10 @@ impl App {
     }
 }
 
+fn settings_message(error: &str) -> String {
+    format!("Mistake in {}:\n{error}", config::path().display())
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -345,6 +394,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         while let Ok(command) = self.commands.try_recv() {
             self.command(ctx, command);
+        }
+        while let Ok(result) = self.saved_settings.try_recv() {
+            self.settings_saved(ctx, result);
         }
         for action in std::mem::take(&mut self.actions) {
             self.act(ctx, action);
@@ -387,8 +439,10 @@ impl eframe::App for App {
         if let Some(tab) = self.tabs.current_mut() {
             tab.show(ui, focus && self.rename.is_none());
         }
-        if self.notice.as_ref().is_some_and(|text| ui::notice(&ctx, text)) {
-            self.notice = None;
+        let notice =
+            if self.settings_error.is_some() { &mut self.settings_error } else { &mut self.notice };
+        if notice.as_ref().is_some_and(|text| ui::notice(&ctx, text)) {
+            *notice = None;
         }
     }
 }

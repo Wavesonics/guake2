@@ -10,6 +10,8 @@ ashpd = { version = "0.14", features = ["global_shortcuts"] }
 eframe = "0.37"
 egui = "0.37"
 egui_xterm = { version = "=0.3.0", features = ["pty", "native-clipboard"] }
+fontdb = "0.23"
+notify = "8"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 toml = "1"

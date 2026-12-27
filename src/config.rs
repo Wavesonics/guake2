@@ -2,7 +2,13 @@ use crate::palettes;
 use crate::shortcut::{Bindings, Shortcut, default_bindings};
 use serde::Deserialize;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+/// Editors save in several steps; wait for them to finish.
+const SAVE_TIME: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -74,6 +80,56 @@ pub fn parse(text: &str) -> Result<Config, String> {
     }
     config.toggle.parse::<Shortcut>().map_err(|e| format!("toggle: {e}"))?;
     Ok(config)
+}
+
+/// Reads the settings. A missing file means the defaults.
+pub fn load(path: &Path) -> Result<Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Stops watching when dropped.
+pub struct Watcher {
+    _watcher: notify::RecommendedWatcher,
+}
+
+/// Calls `on_change` with the new settings, from another thread, whenever the file is saved.
+pub fn watch(
+    path: &Path,
+    on_change: impl Fn(Result<Config, String>) + Send + 'static,
+) -> Result<Watcher, String> {
+    // Watch folders, not the file: many editors save by replacing it.
+    let mut files = vec![path.to_owned()];
+    files.extend(path.canonicalize().ok().filter(|target| target != path));
+    let folders: Vec<_> = files.iter().filter_map(|f| f.parent().map(Path::to_owned)).collect();
+
+    let (tx, rx) = channel();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event
+            && !event.kind.is_access()
+            && event.paths.iter().any(|p| files.contains(p))
+        {
+            let _ = tx.send(());
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&folders[0]).map_err(|e| e.to_string())?;
+    for folder in &folders {
+        use notify::Watcher as _;
+        watcher.watch(folder, notify::RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
+    }
+
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            while rx.recv_timeout(SAVE_TIME).is_ok() {}
+            on_change(load(&path));
+        }
+    });
+    Ok(Watcher { _watcher: watcher })
 }
 
 pub fn path() -> PathBuf {
@@ -151,5 +207,73 @@ mod tests {
             path_in(Some("".into()), "/home/u".into()),
             PathBuf::from("/home/u/.config/guake2/config.toml")
         );
+    }
+
+    mod watching {
+        use super::super::*;
+        use std::fs;
+        use std::sync::mpsc::{Receiver, channel};
+        use std::time::Duration;
+
+        type Reports = Receiver<Result<Config, String>>;
+
+        fn start(path: &Path) -> (Watcher, Reports) {
+            let (tx, rx) = channel();
+            let send = move |result| drop(tx.send(result));
+            (watch(path, send).unwrap(), rx)
+        }
+
+        fn next(rx: &Reports) -> Result<Config, String> {
+            rx.recv_timeout(Duration::from_secs(2)).expect("a change is reported")
+        }
+
+        #[test]
+        fn saving_in_place_and_by_rename_are_reported_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("guake2/config.toml");
+            let (_watcher, rx) = start(&path);
+            fs::write(&path, "height = 60").unwrap();
+            assert_eq!(next(&rx).unwrap().height, 60);
+
+            let new = path.with_extension("tmp");
+            fs::write(&new, "height = 70").unwrap();
+            fs::rename(&new, &path).unwrap();
+            assert_eq!(next(&rx).unwrap().height, 70);
+            assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        }
+
+        #[test]
+        fn removing_the_file_restores_the_defaults() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            assert_eq!(load(&path), Ok(Config::default()));
+            fs::write(&path, "height = 60").unwrap();
+            let (_watcher, rx) = start(&path);
+            fs::remove_file(&path).unwrap();
+            assert_eq!(next(&rx), Ok(Config::default()));
+        }
+
+        #[test]
+        fn a_mistake_is_reported_with_its_line_and_can_be_fixed() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let (_watcher, rx) = start(&path);
+            fs::write(&path, "width = 80\nheight = = 60").unwrap();
+            let error = next(&rx).unwrap_err();
+            assert!(error.contains("line 2"), "{error}");
+            fs::write(&path, "height = 60").unwrap();
+            assert_eq!(next(&rx).unwrap().height, 60);
+        }
+
+        #[test]
+        fn a_linked_file_is_followed() {
+            let (dir, dotfiles) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (path, target) = (dir.path().join("config.toml"), dotfiles.path().join("g.toml"));
+            fs::write(&target, "").unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            let (_watcher, rx) = start(&path);
+            fs::write(&target, "height = 60").unwrap();
+            assert_eq!(next(&rx).unwrap().height, 60);
+        }
     }
 }
