@@ -6,11 +6,15 @@ It is a Rust port of [Guake](https://github.com/Guake/guake), built with [egui](
 
 ## Install
 
-You need [Rust](https://rustup.rs), and GNOME 48 or later for the F12 dialog.
+You need GNOME 48 or later for the F12 dialog. Download the tarball from the [releases page](https://github.com/Wavesonics/guake2/releases) (x86_64 only), then:
 
 ```bash
+tar xzf guake2-*-x86_64-linux.tar.gz
+cd guake2-*-x86_64-linux
 ./install.sh
 ```
+
+To build it yourself, install [Rust](https://rustup.rs) and run `./install.sh` in a checkout.
 
 Start guake2 from your apps. It stays hidden, and GNOME asks whether it may use F12. Accept, then press F12.
 
@@ -42,7 +46,7 @@ width = 100                 # percent of the usable screen
 height = 50
 opacity = 90                # background only; text stays solid
 on_top = true
-hide_on_focus_loss = false
+hide_on_focus_loss = false  # hide when you click another window
 start_fullscreen = false    # applies at the next start
 toggle = "F12"              # suggested key, "" for none; applies at the next start
 font = "Monospace"          # or an installed font, such as "Ubuntu Mono"
@@ -95,6 +99,16 @@ quit = []
 - The window runs through XWayland, because GNOME does not let Wayland windows place themselves.
 - Splits move focus with Ctrl+Shift+arrows, not Guake's Super+Shift+arrows, which GNOME uses to move windows between monitors.
 - Not included: a settings window, tray icon, session restore, background images and Guake's full D-Bus API.
+
+## Releasing
+
+Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit to `main`, then push a matching tag:
+
+```bash
+git tag 0.2.0 && git push origin main 0.2.0
+```
+
+GitHub Actions checks the tag, runs the tests and publishes the tarball. A suffix such as `0.2.0-rc.1` makes a prerelease.
 
 ## License
 

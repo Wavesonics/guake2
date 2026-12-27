@@ -1,0 +1,59 @@
+name: Release
+
+# Tag a commit on main with a semantic version (1.2.3 or v1.2.3, optionally
+# with a -prerelease suffix) to build and publish a release.
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+jobs:
+  release:
+    # The oldest supported runner, so the binary works with older glibc versions.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          if [[ ! $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not a semantic version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not on main"
+            exit 1
+          fi
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [[ $cargo_version != "$tag" ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' does not match Cargo.toml version '$cargo_version'"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install what the tests use
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus fontconfig fonts-dejavu-core
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build tarball
+        id: build
+        run: scripts/make-tarball.sh
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.build.outputs.tarball }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
