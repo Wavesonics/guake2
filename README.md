@@ -16,7 +16,7 @@ Start guake2 from your apps. It stays hidden, and GNOME asks whether it may use 
 
 `./install.sh --uninstall` removes it and keeps your settings.
 
-guake2 does not start at login. To change that, add it in GNOME Tweaks under Startup Applications.
+guake2 starts hidden at login. To stop that, delete `~/.config/autostart/io.github.guake2.Guake2.desktop`; running `./install.sh` again puts it back.
 
 ### Changing or replacing F12
 
