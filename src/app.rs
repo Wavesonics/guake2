@@ -1,8 +1,10 @@
 use crate::config::Config;
+use crate::layout::{Dir, Side};
 use crate::pane::Pane;
 use crate::placement;
 use crate::remote::{Command, Remote};
 use crate::shortcut::{Action, Keys, text_field_clipboard};
+use crate::tab::Tab;
 use crate::tabs::Tabs;
 use crate::ui::{self, BarEvent, Rename};
 use crate::visibility::{Change, Visibility};
@@ -23,7 +25,7 @@ pub struct App {
     fullscreen: bool,
     settle: u8,
     had_focus: bool,
-    tabs: Tabs<Pane>,
+    tabs: Tabs<Tab>,
     next_pane: u64,
     rename: Option<Rename>,
     notice: Option<String>,
@@ -62,35 +64,76 @@ impl App {
         app
     }
 
-    fn open_tab(&mut self, ctx: &egui::Context) {
-        let cwd = self.tabs.current_mut().and_then(|p| p.cwd());
-        match Pane::spawn(self.next_pane, &self.config, cwd.as_deref(), ctx) {
-            Ok(pane) => self.tabs.open(pane),
-            Err(e) => self.notice = Some(e),
-        }
+    /// Starts a shell in the current one's directory, or shows why it cannot.
+    fn spawn(&mut self, ctx: &egui::Context) -> Option<(u64, Pane)> {
+        let cwd = self.tabs.current_mut().and_then(|t| t.pane()?.cwd());
+        let id = self.next_pane;
         self.next_pane += 1;
+        self.focus_terminal = true;
+        match Pane::spawn(id, &self.config, cwd.as_deref(), ctx) {
+            Ok(pane) => Some((id, pane)),
+            Err(e) => {
+                self.notice = Some(e);
+                None
+            }
+        }
+    }
+
+    fn open_tab(&mut self, ctx: &egui::Context) {
+        if let Some(pane) = self.spawn(ctx) {
+            self.tabs.open(Tab::new(pane));
+        }
+    }
+
+    fn split(&mut self, ctx: &egui::Context, dir: Dir) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        if let Some(pane) = self.spawn(ctx)
+            && let Some(tab) = self.tabs.current_mut()
+        {
+            tab.split(pane, dir);
+        }
+    }
+
+    fn close_pane(&mut self, ctx: &egui::Context, index: usize, pane: u64) {
+        let Some(tab) = self.tabs.iter_mut().nth(index) else { return };
+        let broken = tab.close(pane).is_some_and(|p| p.age() < BROKEN_SHELL);
+        self.focus_terminal = true;
+        if tab.is_empty() {
+            self.close_tab(index);
+            if self.tabs.is_empty() && broken {
+                self.notice = Some("The shell ended as soon as it started.".into());
+            } else {
+                self.replace_last_tab(ctx);
+            }
+        }
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        self.tabs.close(index);
+        self.rename = None;
         self.focus_terminal = true;
     }
 
-    fn close_tab(&mut self, ctx: &egui::Context, index: usize) {
-        let pane = self.tabs.close(index);
-        self.rename = None;
-        self.focus_terminal = true;
-        if !self.tabs.is_empty() {
-            return;
+    /// Hides once all tabs are closed, with a new one ready for next time.
+    fn replace_last_tab(&mut self, ctx: &egui::Context) {
+        if self.tabs.is_empty() {
+            self.open_tab(ctx);
+            let change = self.visibility.hide();
+            self.apply(ctx, change);
         }
-        if pane.age() < BROKEN_SHELL {
-            self.notice = Some("The shell ended as soon as it started.".into());
-            return;
-        }
-        self.open_tab(ctx);
-        let change = self.visibility.hide();
-        self.apply(ctx, change);
     }
 
     fn select_tab(&mut self, index: usize) {
         self.tabs.select(index);
         self.focus_terminal = true;
+    }
+
+    fn focus_side(&mut self, side: Side) {
+        if self.tabs.current_mut().is_some_and(|t| t.focus_side(side)) {
+            self.focus_terminal = true;
+        }
     }
 
     fn start_rename(&mut self, index: usize) {
@@ -103,7 +146,21 @@ impl App {
         let current = self.tabs.current();
         match action {
             Action::NewTab => self.open_tab(ctx),
-            Action::CloseTab if !self.tabs.is_empty() => self.close_tab(ctx, current),
+            Action::CloseTab if !self.tabs.is_empty() => {
+                self.close_tab(current);
+                self.replace_last_tab(ctx);
+            }
+            Action::SplitVertical => self.split(ctx, Dir::Vertical),
+            Action::SplitHorizontal => self.split(ctx, Dir::Horizontal),
+            Action::ClosePane => {
+                if let Some(pane) = self.tabs.current_mut().map(|t| t.focused()) {
+                    self.close_pane(ctx, current, pane);
+                }
+            }
+            Action::FocusUp => self.focus_side(Side::Up),
+            Action::FocusDown => self.focus_side(Side::Down),
+            Action::FocusLeft => self.focus_side(Side::Left),
+            Action::FocusRight => self.focus_side(Side::Right),
             Action::PreviousTab => self.tabs.previous(),
             Action::NextTab => self.tabs.next(),
             Action::MoveTabLeft => self.tabs.move_by(-1),
@@ -126,7 +183,7 @@ impl App {
             }
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             _ => {
-                let Some(pane) = self.tabs.current_mut() else { return };
+                let Some(pane) = self.tabs.current_mut().and_then(Tab::pane_mut) else { return };
                 match action {
                     Action::Copy => pane.copy(ctx),
                     Action::Paste => pane.paste(ctx),
@@ -146,7 +203,10 @@ impl App {
         match event {
             BarEvent::New => self.open_tab(ctx),
             BarEvent::Select(i) => self.select_tab(i),
-            BarEvent::Close(i) => self.close_tab(ctx, i),
+            BarEvent::Close(i) => {
+                self.close_tab(i);
+                self.replace_last_tab(ctx);
+            }
             BarEvent::Move { from, to } => self.tabs.move_to(from, to),
             BarEvent::StartRename(i) => self.start_rename(i),
             BarEvent::Rename(i, name) => self.tabs.rename(i, &name),
@@ -159,20 +219,18 @@ impl App {
         let shown = self.visibility.visible().then_some(self.tabs.current());
         let mut titles = vec![];
         let mut exited = vec![];
-        for (i, pane) in self.tabs.iter_mut().enumerate() {
-            if shown != Some(i) && pane.pump() {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if shown != Some(i) && tab.pump() {
                 ctx.request_repaint();
             }
-            titles.push(pane.title().to_owned());
-            if pane.exited() {
-                exited.push(i);
-            }
+            titles.push(tab.pane().map_or("", Pane::title).to_owned());
+            exited.extend(tab.exited().into_iter().map(|pane| (i, pane)));
         }
         for (i, title) in titles.iter().enumerate() {
             self.tabs.set_title(i, title);
         }
-        for i in exited.into_iter().rev() {
-            self.close_tab(ctx, i);
+        for (i, pane) in exited.into_iter().rev() {
+            self.close_pane(ctx, i, pane);
         }
     }
 
@@ -264,6 +322,9 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.actions = self.keys.take_actions(&mut input.events, &self.config.shortcuts);
+        if self.keys.waiting() {
+            ctx.request_repaint();
+        }
         if ctx.text_edit_focused() && text_field_clipboard(&mut input.events) {
             ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
         }
@@ -290,8 +351,8 @@ impl eframe::App for App {
         }
         let nothing_focused = ctx.memory(|m| m.focused().is_none());
         let focus = std::mem::take(&mut self.focus_terminal) || nothing_focused;
-        if let Some(pane) = self.tabs.current_mut() {
-            pane.show(ui, focus && self.rename.is_none());
+        if let Some(tab) = self.tabs.current_mut() {
+            tab.show(ui, focus && self.rename.is_none());
         }
         if self.notice.as_ref().is_some_and(|text| ui::notice(&ctx, text)) {
             self.notice = None;

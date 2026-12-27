@@ -1,4 +1,5 @@
 use eframe::egui;
+use eframe::egui_wgpu::wgpu::PresentMode;
 use guake2::remote::{self, APP_ID, ServeError};
 use guake2::{app::App, config};
 use std::process::ExitCode;
@@ -60,7 +61,7 @@ fn run() -> Result<(), String> {
         Err(ServeError::Other(e)) => return Err(e),
     };
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
             .with_title("guake2")
@@ -76,6 +77,9 @@ fn run() -> Result<(), String> {
         clipboard_shortcuts: false,
         ..Default::default()
     };
+    // Each key press makes a round trip to the input method. Waiting for the screen refresh in
+    // between would let only one key event through per frame.
+    options.wgpu_options.surface.present_mode = PresentMode::AutoNoVsync;
     eframe::run_native_ext(
         APP_ID,
         options,

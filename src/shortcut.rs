@@ -91,16 +91,21 @@ pub fn find(bindings: &Bindings, mods: Mods, key: Key) -> Option<Action> {
 #[derive(Debug, Default)]
 pub struct Keys {
     logo: bool,
+    skip_text: bool,
+    held: Vec<Event>,
 }
 
 impl Keys {
-    /// Removes the shortcuts from `events` and returns what they do.
+    /// Removes the first shortcut from `events` and returns what it does. A shortcut can move the
+    /// keyboard focus, which takes a frame, so the input after it is held for the next call.
     pub fn take_actions(&mut self, events: &mut Vec<Event>, bindings: &Bindings) -> Vec<Action> {
+        let mut input = std::mem::take(&mut self.held);
+        input.append(events);
+        let mut input = input.into_iter();
         let mut actions = vec![];
-        let mut skip_text = false;
-        events.retain(|event| {
-            let after_shortcut = std::mem::take(&mut skip_text);
-            match event {
+        for event in input.by_ref() {
+            let after_shortcut = std::mem::take(&mut self.skip_text);
+            match &event {
                 Event::Key { key: Key::SuperLeft | Key::SuperRight, pressed, .. } => {
                     self.logo = *pressed;
                 }
@@ -109,16 +114,22 @@ impl Keys {
                     let mods = Mods { ctrl: m.ctrl, shift: m.shift, alt: m.alt, logo: self.logo };
                     if let Some(action) = find(bindings, mods, *key) {
                         actions.push(action);
-                        skip_text = true;
-                        return false;
+                        self.skip_text = true;
+                        break;
                     }
                 }
-                Event::Text(_) => return !after_shortcut,
+                Event::Text(_) if after_shortcut => continue,
                 _ => {}
             }
-            true
-        });
+            events.push(event);
+        }
+        self.held = input.collect();
         actions
+    }
+
+    /// Whether input is held for the next frame.
+    pub fn waiting(&self) -> bool {
+        !self.held.is_empty()
     }
 }
 
@@ -266,7 +277,32 @@ mod tests {
         let mut keys = Keys::default();
         let mut events = vec![key(Key::T, ctrl_shift), key(Key::A, egui::Modifiers::CTRL)];
         assert_eq!(keys.take_actions(&mut events, &default_bindings()), [Action::NewTab]);
+        assert_eq!(events, []);
+        assert_eq!(keys.take_actions(&mut events, &default_bindings()), []);
         assert_eq!(events, [key(Key::A, egui::Modifiers::CTRL)]);
+    }
+
+    #[test]
+    fn input_after_a_shortcut_waits_for_the_next_frame() {
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        let mut keys = Keys::default();
+        let mut events = vec![
+            Event::Text("a".into()),
+            key(Key::ArrowLeft, ctrl_shift),
+            Event::Text("b".into()),
+            key(Key::ArrowUp, ctrl_shift),
+            Event::Text("c".into()),
+        ];
+        let mut frame = |mut events: Vec<Event>| {
+            let actions = keys.take_actions(&mut events, &default_bindings());
+            (actions, events, keys.waiting())
+        };
+        let text = |t: &str| Event::Text(t.into());
+        // Text directly after a shortcut is what its key would have typed.
+        events.insert(2, text("<"));
+        assert_eq!(frame(events), (vec![Action::FocusLeft], vec![text("a")], true));
+        assert_eq!(frame(vec![]), (vec![Action::FocusUp], vec![text("b")], true));
+        assert_eq!(frame(vec![text("d")]), (vec![], vec![text("d")], false));
     }
 
     #[test]

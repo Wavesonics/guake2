@@ -7,7 +7,7 @@ use egui_xterm::{
     ColorScheme, CopyBehavior, SelectionKind, TerminalConfig, TerminalInput, TerminalRuntime, Theme,
 };
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Space between the terminal's text and the edge of its area, in points.
@@ -40,6 +40,7 @@ impl Pane {
             .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "/bin/sh".into());
         let ctx = ctx.clone();
+        let pace = Mutex::new(Pace::default());
         let pty = PtyBackend::spawn_with_repaint(
             PtyConfig {
                 shell: Some(shell.clone()),
@@ -48,7 +49,10 @@ impl Pane {
                 env: vec![(PANE_VAR.into(), id.to_string())],
                 ..Default::default()
             },
-            Box::new(move || ctx.request_repaint()),
+            Box::new(move || {
+                let delay = pace.lock().unwrap_or_else(|e| e.into_inner()).delay(Instant::now());
+                ctx.request_repaint_after(delay);
+            }),
         )
         .map_err(|e| format!("cannot start {shell}: {e}"))?;
 
@@ -59,6 +63,8 @@ impl Pane {
                 scrollback_limit: config.scrollback,
                 theme: theme(config),
                 idle_poll_interval_ms: 0,
+                // Hitting the budget redraws at once, which would bypass `Pace`.
+                read_budget_bytes_per_frame: 1 << 20,
                 hyperlink_require_ctrl: true,
                 copy_on_ctrl_c_when_selected: false,
                 copy_behavior: CopyBehavior::AlwaysSendEtx,
@@ -229,6 +235,25 @@ fn points(font_size: f32) -> f32 {
     font_size * 96.0 / 72.0
 }
 
+/// Spreads out redraws caused by output. The window does not wait for the screen refresh, so
+/// busy programs would otherwise redraw it as fast as they can.
+#[derive(Default)]
+struct Pace {
+    last: Option<Instant>,
+}
+
+impl Pace {
+    const FRAME: Duration = Duration::from_millis(16);
+
+    fn delay(&mut self, now: Instant) -> Duration {
+        let next = self.last.map_or(now, |last| last + Self::FRAME);
+        if next <= now {
+            self.last = Some(now);
+        }
+        next.saturating_duration_since(now)
+    }
+}
+
 fn theme(config: &Config) -> Theme {
     let p = palettes::get(&config.palette).expect("config is validated");
     Theme {
@@ -343,6 +368,18 @@ mod tests {
             assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
             more
         }));
+    }
+
+    #[test]
+    fn output_redraws_at_most_once_per_frame() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pace = Pace::default();
+        assert_eq!(pace.delay(start), Duration::ZERO);
+        assert_eq!(pace.delay(start + ms(4)), ms(12));
+        assert_eq!(pace.delay(start + ms(10)), ms(6));
+        assert_eq!(pace.delay(start + ms(40)), Duration::ZERO);
+        assert_eq!(pace.delay(start + ms(41)), ms(15));
     }
 
     #[test]

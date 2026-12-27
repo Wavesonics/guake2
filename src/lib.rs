@@ -1,10 +1,12 @@
 pub mod app;
 pub mod config;
+pub mod layout;
 pub mod palettes;
 pub mod pane;
 pub mod placement;
 pub mod remote;
 pub mod shortcut;
+pub mod tab;
 pub mod tabs;
 pub mod ui;
 pub mod visibility;
