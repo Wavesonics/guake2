@@ -2,6 +2,7 @@ pub mod adjust;
 pub mod app;
 pub mod config;
 pub mod font;
+pub mod held;
 pub mod layout;
 pub mod palettes;
 pub mod pane;

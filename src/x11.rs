@@ -1,15 +1,22 @@
-//! Screen queries egui has no API for, asked of XWayland directly.
+//! Screen and keyboard requests egui has no API for, made to XWayland directly.
+use crate::held::{HeldKeys, Keymap};
 use crate::placement::{self, Rect};
+use std::borrow::Cow;
 use std::error::Error;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::xkb::{ConnectionExt as _, Control, ID, SetControlsRequest};
 use x11rb::protocol::xproto::{
     AtomEnum, ColormapAlloc, ConnectionExt as _, CreateWindowAux, EventMask, Screen, VisualClass,
     Window, WindowClass,
 };
+use x11rb::wrapper::ConnectionExt as _;
 
 const POINTER_WAIT: Duration = Duration::from_millis(60);
+/// Shorter than any key repeat delay.
+const HELD_KEYS_POLL: Duration = Duration::from_millis(10);
 
 /// The usable area, without panels and docks, of the monitor under the pointer.
 pub fn target_work_area() -> Result<Rect, String> {
@@ -25,6 +32,49 @@ pub fn exit_with_display() -> Result<(), String> {
         // SAFETY: only ends the process. Shells are told by their terminals closing.
         unsafe { libc::_exit(1) }
     });
+    Ok(())
+}
+
+/// Stops the hotkey that opened the window from repeating into the shell. Call when showing it.
+pub fn silence_hotkey() {
+    std::thread::spawn(|| {
+        if let Err(e) = watch_held_keys() {
+            eprintln!("guake2: cannot stop the hotkey from repeating: {e}");
+        }
+    });
+}
+
+fn watch_held_keys() -> Result<(), Box<dyn Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    conn.xkb_use_extension(1, 0)?.reply()?;
+    let mut keys = HeldKeys::new(Instant::now());
+    while keys.watching(Instant::now()) {
+        let held = conn.query_keymap()?.reply()?.keys;
+        if let Some(pressed) = keys.update(held, Instant::now()) {
+            stop_repeat(&conn, pressed)?;
+        }
+        std::thread::sleep(HELD_KEYS_POLL);
+    }
+    Ok(())
+}
+
+/// Turning a key's repeat off ends one in progress, and turning it back on does not resume it.
+fn stop_repeat(conn: &impl Connection, keys: Keymap) -> Result<(), Box<dyn Error>> {
+    // Another thread must not read the setting while it is off and restore that.
+    static SETTING: Mutex<()> = Mutex::new(());
+    let _guard = SETTING.lock();
+    let device_spec = ID::USE_CORE_KBD.into();
+    let on = conn.xkb_get_controls(device_spec)?.reply()?.per_key_repeat;
+    let off = std::array::from_fn(|i| on[i] & !keys[i]);
+    for per_key_repeat in [off, on] {
+        conn.send_trait_request_without_reply(SetControlsRequest {
+            device_spec,
+            change_controls: Control::PER_KEY_REPEAT,
+            per_key_repeat: Cow::Owned(per_key_repeat),
+            ..Default::default()
+        })?;
+    }
+    conn.sync()?;
     Ok(())
 }
 

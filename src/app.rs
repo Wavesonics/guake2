@@ -352,6 +352,7 @@ impl App {
                 self.place(ctx, false, SHOW_HEIGHT);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+                x11::silence_hotkey();
                 self.settle = SETTLE_FRAMES;
                 self.focus_terminal = true;
             }
