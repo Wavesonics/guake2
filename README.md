@@ -72,7 +72,7 @@ Zoom, height and transparency changed with shortcuts last until you quit or save
 | Split top and bottom | `split-horizontal` | Super+- |
 | Close split | `close-pane` | Super+X |
 | Move between splits | `focus-up`, `focus-down`, `focus-left`, `focus-right` | Ctrl+Shift+arrows |
-| Copy, paste | `copy`, `paste` | Ctrl+Shift+C, Ctrl+Shift+V |
+| Copy, paste | `copy`, `paste` | Ctrl+Shift+C, Ctrl+Shift+V or Shift+Insert |
 | Select all | `select-all` | Ctrl+Shift+A |
 | Search | `search` | Ctrl+Shift+F |
 | Zoom | `zoom-in`, `zoom-out` | Ctrl++, Ctrl+- |

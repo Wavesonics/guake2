@@ -51,7 +51,7 @@ pub struct App {
 
 impl App {
     pub fn new(commands: Receiver<Command>, remote: Remote, ctx: &egui::Context) -> Self {
-        ctx.set_theme(egui::Theme::Dark);
+        ui::setup(ctx);
         let path = config::path();
         let (tx, saved_settings) = channel();
         let wake = ctx.clone();

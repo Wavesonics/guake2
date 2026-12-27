@@ -66,6 +66,7 @@ impl Pane {
                 // Hitting the budget redraws at once, which would bypass `Pace`.
                 read_budget_bytes_per_frame: 1 << 20,
                 hyperlink_require_ctrl: true,
+                osc52_write_enabled: false,
                 copy_on_ctrl_c_when_selected: false,
                 copy_behavior: CopyBehavior::AlwaysSendEtx,
                 ..Default::default()
@@ -466,6 +467,30 @@ mod tests {
             pane.selected_text().is_some()
         }));
         assert!(!pane.selected_text().unwrap().ends_with('\n'));
+    }
+
+    #[test]
+    fn programs_cannot_change_the_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = dir.path().join("done");
+        let mut pane = sh(11, Config::default());
+        let script = format!("printf '\\033]52;c;aGk=\\007'; touch {}\r", done.display());
+        pane.send(script.as_bytes());
+        let ctx = egui::Context::default();
+        let mut copied = false;
+        let mut draw = |pane: &mut Pane| {
+            let commands = frame(&ctx, pane, vec![]).platform_output.commands;
+            copied |= commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_)));
+        };
+        assert!(wait_for(3, || {
+            draw(&mut pane);
+            done.exists()
+        }));
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(10));
+            draw(&mut pane);
+        }
+        assert!(!copied);
     }
 
     #[test]

@@ -56,6 +56,7 @@ fn run() -> Result<(), String> {
         Err(ServeError::Other(e)) => return Err(e),
     };
 
+    guake2::x11::exit_with_display()?;
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)

@@ -2,6 +2,16 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, Button, Id, Key, Layout, ScrollArea, Sense, TextEdit};
 
+/// Prepares egui for a terminal.
+pub fn setup(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.options_mut(|options| {
+        // egui would close the app on Ctrl+Q, and zoom itself on Ctrl+Shift+-.
+        options.quit_shortcuts.clear();
+        options.zoom_with_keyboard = false;
+    });
+}
+
 const MAX_TAB_WIDTH: f32 = 220.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +140,29 @@ pub fn notice(ctx: &egui::Context, text: &str) -> bool {
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, pos2, vec2};
+
+    #[test]
+    fn egui_takes_no_keys_for_itself() {
+        let ctx = egui::Context::default();
+        setup(&ctx);
+        for (key, modifiers) in [
+            (Key::Q, Modifiers::CTRL),
+            (Key::Minus, Modifiers::CTRL | Modifiers::SHIFT),
+            (Key::Plus, Modifiers::CTRL),
+            (Key::Num0, Modifiers::CTRL),
+        ] {
+            let modifiers = modifiers | Modifiers::COMMAND;
+            let press =
+                Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let events = vec![Event::ModifiersChanged(modifiers), press];
+            let mut output = ctx.run_ui(RawInput { events, ..Default::default() }, |_| {});
+            output.textures_delta.clear();
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(!commands.contains(&egui::ViewportCommand::Close), "{key:?} closes the app");
+            ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.0, "{key:?} zooms");
+        }
+    }
 
     struct Bar {
         ctx: egui::Context,

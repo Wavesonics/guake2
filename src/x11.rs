@@ -16,6 +16,18 @@ pub fn target_work_area() -> Result<Rect, String> {
     query().map_err(|e| format!("cannot read the screen layout: {e}"))
 }
 
+/// Ends the app when the display goes away, as at logout. Xlib exits too, but its cleanup often
+/// never finishes and keeps a processor core busy.
+pub fn exit_with_display() -> Result<(), String> {
+    let (conn, _) = x11rb::connect(None).map_err(|e| format!("cannot connect to X11: {e}"))?;
+    std::thread::spawn(move || {
+        while conn.wait_for_event().is_ok() {}
+        // SAFETY: only ends the process. Shells are told by their terminals closing.
+        unsafe { libc::_exit(1) }
+    });
+    Ok(())
+}
+
 fn query() -> Result<Rect, Box<dyn Error>> {
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;

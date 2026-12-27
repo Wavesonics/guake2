@@ -12,6 +12,7 @@ egui = "0.37"
 egui_xterm = { version = "=0.3.0", features = ["pty", "native-clipboard"] }
 fontdb = "0.23"
 futures-util = { version = "0.3", default-features = false }
+libc = "0.2"
 notify = "8"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }

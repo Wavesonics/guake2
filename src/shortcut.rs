@@ -211,7 +211,7 @@ actions! {
     FocusLeft: ["<Control><Shift>Left"],
     FocusRight: ["<Control><Shift>Right"],
     Copy: ["<Control><Shift>c"],
-    Paste: ["<Control><Shift>v"],
+    Paste: ["<Control><Shift>v", "<Shift>Insert"],
     SelectAll: ["<Control><Shift>a"],
     Search: ["<Control><Shift>f"],
     ZoomIn: ["<Control>plus", "<Control>equal"],
@@ -281,6 +281,12 @@ mod tests {
     fn shift_is_optional_for_symbols_typed_with_it() {
         assert_eq!(find(&default_bindings(), CTRL_SHIFT, Key::Plus), Some(Action::ZoomIn));
         assert_eq!(find(&default_bindings(), CTRL_SHIFT, Key::Minus), None);
+    }
+
+    #[test]
+    fn shift_insert_pastes() {
+        let mods = Mods { shift: true, ..Mods::default() };
+        assert_eq!(find(&default_bindings(), mods, Key::Insert), Some(Action::Paste));
     }
 
     #[test]
