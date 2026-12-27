@@ -1,0 +1,11 @@
+[package]
+name = "guake2"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Drop-down terminal for GNOME, a Rust port of Guake"
+
+[dependencies]
+egui = "0.37"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
