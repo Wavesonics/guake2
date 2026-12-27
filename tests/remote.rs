@@ -49,6 +49,13 @@ fn commands_reach_the_single_running_instance() {
     let second = remote::serve(tx, || {});
     assert!(matches!(second, Err(remote::ServeError::AlreadyRunning)), "{:?}", second.err());
 
+    // This bus has no desktop to set up the shortcut.
+    server.bind_toggle("F12");
+    let Ok(Command::Notice(text)) = rx.recv_timeout(Duration::from_secs(2)) else {
+        panic!("no notice about the shortcut")
+    };
+    assert!(text.contains("guake2 toggle"), "{text}");
+
     drop(server);
     assert_eq!(remote::call("Toggle").unwrap_err(), "guake2 is not running");
 }

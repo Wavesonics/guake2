@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=guake2
+GenericName=Terminal
+Comment=Drop-down terminal
+Exec=guake2
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;drop-down;
+StartupNotify=false
+StartupWMClass=io.github.guake2.Guake2

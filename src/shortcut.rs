@@ -52,6 +52,19 @@ impl FromStr for Shortcut {
     }
 }
 
+/// Rewrites a valid shortcut in the syntax of the desktop's shortcut portal.
+pub fn portal_trigger(shortcut: &str) -> String {
+    let parts = shortcut.split(['<', '>']).filter(|p| !p.is_empty());
+    let parts = parts.map(|part| match part.to_ascii_lowercase().as_str() {
+        "control" | "ctrl" | "primary" => "CTRL",
+        "shift" => "SHIFT",
+        "alt" | "mod1" => "ALT",
+        "super" | "mod4" => "LOGO",
+        _ => part,
+    });
+    parts.collect::<Vec<_>>().join("+")
+}
+
 fn parse_key(name: &str) -> Option<Key> {
     let name = match name {
         "Page_Up" => "PageUp",
@@ -215,6 +228,17 @@ actions! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_triggers_use_its_own_syntax() {
+        for (ours, portal) in [
+            ("F12", "F12"),
+            ("<Control><Shift>Page_Up", "CTRL+SHIFT+Page_Up"),
+            ("<super><Alt>space", "LOGO+ALT+space"),
+        ] {
+            assert_eq!(portal_trigger(ours), portal);
+        }
+    }
     use egui::Key;
 
     const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false, logo: false };

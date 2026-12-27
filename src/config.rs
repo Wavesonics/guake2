@@ -32,6 +32,7 @@ pub struct Config {
     pub bold_is_bright: bool,
     pub copy_on_select: bool,
     /// Preferred show/hide key. GNOME owns the binding once the user accepts it.
+    /// Empty for none.
     pub toggle: String,
     pub shortcuts: Bindings,
 }
@@ -78,7 +79,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     if palettes::get(&config.palette).is_none() {
         return Err(format!("unknown palette \"{}\"", config.palette));
     }
-    config.toggle.parse::<Shortcut>().map_err(|e| format!("toggle: {e}"))?;
+    if !config.toggle.is_empty() {
+        config.toggle.parse::<Shortcut>().map_err(|e| format!("toggle: {e}"))?;
+    }
     Ok(config)
 }
 
@@ -207,6 +210,11 @@ mod tests {
             path_in(Some("".into()), "/home/u".into()),
             PathBuf::from("/home/u/.config/guake2/config.toml")
         );
+    }
+
+    #[test]
+    fn the_toggle_key_can_be_turned_off() {
+        assert_eq!(parse("toggle = \"\"").unwrap().toggle, "");
     }
 
     mod watching {

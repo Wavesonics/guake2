@@ -3,7 +3,7 @@ use crate::config::{self, Config, Watcher};
 use crate::font;
 use crate::layout::{Dir, Side};
 use crate::pane::Pane;
-use crate::placement;
+use crate::placement::{self, Rect};
 use crate::remote::{Command, Remote};
 use crate::shortcut::{Action, Keys, text_field_clipboard};
 use crate::tab::Tab;
@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 /// GNOME places a window itself when it is mapped, and ignores moves that do not fit the old
 /// size, so geometry is sent again on these frames.
 const SETTLE_FRAMES: u8 = 3;
+/// GNOME maximizes a window that nearly fills the screen when it appears, which overrides its size
+/// and loses keyboard focus. Larger ones appear at this height and grow on the next frame.
+const SHOW_HEIGHT: u8 = 75;
 /// A shell that ends sooner than this is broken, and starting it again would loop.
 const BROKEN_SHELL: Duration = Duration::from_millis(500);
 
@@ -26,6 +29,8 @@ pub struct App {
     commands: Receiver<Command>,
     visibility: Visibility,
     fullscreen: bool,
+    /// Usable area of the monitor the window is shown on.
+    work_area: Option<Rect>,
     settle: u8,
     had_focus: bool,
     tabs: Tabs<Tab>,
@@ -39,7 +44,8 @@ pub struct App {
     focus_terminal: bool,
     keys: Keys,
     actions: Vec<Action>,
-    _remote: Remote,
+    /// Serves D-Bus until dropped.
+    remote: Remote,
     _watcher: Option<Watcher>,
 }
 
@@ -69,14 +75,18 @@ impl App {
             actions: vec![],
             visibility: Visibility::new(config.hide_on_focus_loss),
             fullscreen: config.start_fullscreen,
+            work_area: None,
             settle: 0,
             had_focus: false,
             commands,
             config,
-            _remote: remote,
+            remote,
             _watcher: watcher.ok(),
         };
         app.load_font(ctx);
+        if !app.config.toggle.is_empty() {
+            app.remote.bind_toggle(&app.config.toggle);
+        }
         app.open_tab(ctx);
         app
     }
@@ -188,7 +198,7 @@ impl App {
 
     fn change_height(&mut self, ctx: &egui::Context, direction: i8) {
         self.config.height = adjust::height(self.config.height, direction);
-        self.place(ctx);
+        self.place(ctx, self.fullscreen, 100);
     }
 
     fn apply_to_panes(&mut self) {
@@ -335,37 +345,40 @@ impl App {
                 if self.tabs.is_empty() {
                     self.open_tab(ctx);
                 }
-                self.place(ctx);
+                match x11::target_work_area() {
+                    Ok(area) => self.work_area = Some(area),
+                    Err(e) => self.notice = Some(e),
+                }
+                self.place(ctx, false, SHOW_HEIGHT);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
                 self.settle = SETTLE_FRAMES;
                 self.focus_terminal = true;
             }
-            Some(Change::Hide) => ctx.send_viewport_cmd(ViewportCommand::Visible(false)),
+            Some(Change::Hide) => {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
             None => {}
         }
     }
 
-    fn place(&mut self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+    fn place(&mut self, ctx: &egui::Context, fullscreen: bool, max_height: u8) {
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(fullscreen));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.config.on_top {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
         }));
-        if self.fullscreen {
+        if fullscreen {
             return;
         }
-        match x11::target_work_area() {
-            Ok(work) => {
-                let r = placement::window(work, self.config.width, self.config.height);
-                let scale = ctx.pixels_per_point();
-                let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x / scale, y / scale)));
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w / scale, h / scale)));
-            }
-            Err(e) => self.notice = Some(e),
-        }
+        let Some(work) = self.work_area else { return };
+        let r = placement::window(work, self.config.width, self.config.height.min(max_height));
+        let scale = ctx.pixels_per_point();
+        let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x / scale, y / scale)));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w / scale, h / scale)));
     }
 
     fn watch_focus(&mut self, ctx: &egui::Context) {
@@ -424,7 +437,7 @@ impl eframe::App for App {
         }
         if self.settle > 0 {
             self.settle -= 1;
-            self.place(&ctx);
+            self.place(&ctx, self.fullscreen, 100);
             ctx.request_repaint();
         }
         let labels: Vec<_> = (0..self.tabs.len()).map(|i| self.tabs.label(i)).collect();

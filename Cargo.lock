@@ -1471,6 +1471,7 @@ dependencies = [
  "egui",
  "egui_xterm",
  "fontdb",
+ "futures-util",
  "notify",
  "serde",
  "tempfile",
