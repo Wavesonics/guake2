@@ -1,3 +1,4 @@
+use crate::adjust;
 use crate::config::Config;
 use crate::layout::{Dir, Side};
 use crate::pane::Pane;
@@ -130,6 +131,25 @@ impl App {
         self.focus_terminal = true;
     }
 
+    fn zoom(&mut self, direction: i8) {
+        self.config.font_size = adjust::zoom(self.config.font_size, direction);
+        self.apply_to_panes();
+    }
+
+    fn change_opacity(&mut self, direction: i8) {
+        self.config.opacity = adjust::opacity(self.config.opacity, direction);
+        self.apply_to_panes();
+    }
+
+    fn change_height(&mut self, ctx: &egui::Context, direction: i8) {
+        self.config.height = adjust::height(self.config.height, direction);
+        self.place(ctx);
+    }
+
+    fn apply_to_panes(&mut self) {
+        self.tabs.iter_mut().for_each(|t| t.apply(&self.config));
+    }
+
     fn focus_side(&mut self, side: Side) {
         if self.tabs.current_mut().is_some_and(|t| t.focus_side(side)) {
             self.focus_terminal = true;
@@ -177,6 +197,19 @@ impl App {
             Action::SwitchTab9 => self.select_tab(8),
             Action::SwitchTab10 => self.select_tab(9),
             Action::SwitchTabLast => self.select_tab(self.tabs.len().saturating_sub(1)),
+            Action::ZoomIn => self.zoom(1),
+            Action::ZoomOut => self.zoom(-1),
+            Action::IncreaseHeight => self.change_height(ctx, 1),
+            Action::DecreaseHeight => self.change_height(ctx, -1),
+            Action::IncreaseTransparency => self.change_opacity(-1),
+            Action::DecreaseTransparency => self.change_opacity(1),
+            Action::ToggleHideOnFocusLoss => {
+                let on = !self.config.hide_on_focus_loss;
+                self.config.hide_on_focus_loss = on;
+                self.visibility.set_hide_on_focus_loss(on);
+                let state = if on { "on" } else { "off" };
+                self.notice = Some(format!("Hiding when the window loses focus is {state}."));
+            }
             Action::Fullscreen => {
                 self.fullscreen = !self.fullscreen;
                 self.settle = SETTLE_FRAMES;
