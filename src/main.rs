@@ -80,7 +80,7 @@ fn run() -> Result<(), String> {
         APP_ID,
         options,
         Some(ctx),
-        Box::new(|cc| Ok(Box::new(App::new(config, rx, remote, &cc.egui_ctx)?))),
+        Box::new(|cc| Ok(Box::new(App::new(config, rx, remote, &cc.egui_ctx)))),
     )
     .map_err(|e| e.to_string())
 }

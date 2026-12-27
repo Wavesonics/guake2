@@ -23,6 +23,7 @@ pub struct Pane {
     buffer: Vec<u8>,
     opacity: u8,
     copy_on_select: bool,
+    started: Instant,
 }
 
 impl Pane {
@@ -70,6 +71,7 @@ impl Pane {
             buffer: vec![0; 65536],
             opacity: config.opacity,
             copy_on_select: config.copy_on_select,
+            started: Instant::now(),
         })
     }
 
@@ -112,7 +114,8 @@ impl Pane {
         let next_shape = |ui: &egui::Ui| ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
 
         let first = next_shape(ui);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink(MARGIN)));
+        let mut inner =
+            ui.new_child(egui::UiBuilder::new().id_salt(self.id).max_rect(area.shrink(MARGIN)));
         let response = self.runtime.show(&mut inner).response;
         ui.advance_cursor_after_rect(area);
         let last = next_shape(ui);
@@ -150,6 +153,11 @@ impl Pane {
 
     pub fn exited(&mut self) -> bool {
         !matches!(self.runtime.input_mut().try_wait(), Ok(None))
+    }
+
+    /// Time since the shell was started.
+    pub fn age(&self) -> Duration {
+        self.started.elapsed()
     }
 
     pub fn title(&self) -> &str {

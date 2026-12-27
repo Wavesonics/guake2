@@ -3,6 +3,8 @@ use crate::pane::Pane;
 use crate::placement;
 use crate::remote::{Command, Remote};
 use crate::shortcut::{Action, Keys, text_field_clipboard};
+use crate::tabs::Tabs;
+use crate::ui::{self, BarEvent, Rename};
 use crate::visibility::{Change, Visibility};
 use crate::x11;
 use eframe::egui::{self, ViewportCommand, WindowLevel, pos2, vec2};
@@ -11,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// GNOME places a window itself when it is mapped, so geometry is sent again on these frames.
 const SETTLE_FRAMES: u8 = 3;
+/// A shell that ends sooner than this is broken, and starting it again would loop.
+const BROKEN_SHELL: Duration = Duration::from_millis(500);
 
 pub struct App {
     config: Config,
@@ -19,8 +23,10 @@ pub struct App {
     fullscreen: bool,
     settle: u8,
     had_focus: bool,
-    pane: Pane,
+    tabs: Tabs<Pane>,
     next_pane: u64,
+    rename: Option<Rename>,
+    notice: Option<String>,
     /// Give the terminal keyboard focus on the next frame.
     focus_terminal: bool,
     keys: Keys,
@@ -34,10 +40,13 @@ impl App {
         commands: Receiver<Command>,
         remote: Remote,
         ctx: &egui::Context,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            pane: Pane::spawn(0, &config, None, ctx)?,
-            next_pane: 1,
+    ) -> Self {
+        ctx.set_theme(egui::Theme::Dark);
+        let mut app = Self {
+            tabs: Tabs::default(),
+            next_pane: 0,
+            rename: None,
+            notice: None,
             focus_terminal: false,
             keys: Keys::default(),
             actions: vec![],
@@ -48,39 +57,122 @@ impl App {
             commands,
             config,
             _remote: remote,
-        })
+        };
+        app.open_tab(ctx);
+        app
+    }
+
+    fn open_tab(&mut self, ctx: &egui::Context) {
+        let cwd = self.tabs.current_mut().and_then(|p| p.cwd());
+        match Pane::spawn(self.next_pane, &self.config, cwd.as_deref(), ctx) {
+            Ok(pane) => self.tabs.open(pane),
+            Err(e) => self.notice = Some(e),
+        }
+        self.next_pane += 1;
+        self.focus_terminal = true;
+    }
+
+    fn close_tab(&mut self, ctx: &egui::Context, index: usize) {
+        let pane = self.tabs.close(index);
+        self.rename = None;
+        self.focus_terminal = true;
+        if !self.tabs.is_empty() {
+            return;
+        }
+        if pane.age() < BROKEN_SHELL {
+            self.notice = Some("The shell ended as soon as it started.".into());
+            return;
+        }
+        self.open_tab(ctx);
+        let change = self.visibility.hide();
+        self.apply(ctx, change);
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        self.tabs.select(index);
+        self.focus_terminal = true;
+    }
+
+    fn start_rename(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.rename = Some(Rename::new(index, &self.tabs.label(index)));
+        }
     }
 
     fn act(&mut self, ctx: &egui::Context, action: Action) {
+        let current = self.tabs.current();
         match action {
-            Action::Copy => self.pane.copy(ctx),
-            Action::Paste => self.pane.paste(ctx),
-            Action::SelectAll => self.pane.select_all(),
-            Action::Search => self.pane.open_search(),
+            Action::NewTab => self.open_tab(ctx),
+            Action::CloseTab if !self.tabs.is_empty() => self.close_tab(ctx, current),
+            Action::PreviousTab => self.tabs.previous(),
+            Action::NextTab => self.tabs.next(),
+            Action::MoveTabLeft => self.tabs.move_by(-1),
+            Action::MoveTabRight => self.tabs.move_by(1),
+            Action::RenameTab => self.start_rename(current),
+            Action::SwitchTab1 => self.select_tab(0),
+            Action::SwitchTab2 => self.select_tab(1),
+            Action::SwitchTab3 => self.select_tab(2),
+            Action::SwitchTab4 => self.select_tab(3),
+            Action::SwitchTab5 => self.select_tab(4),
+            Action::SwitchTab6 => self.select_tab(5),
+            Action::SwitchTab7 => self.select_tab(6),
+            Action::SwitchTab8 => self.select_tab(7),
+            Action::SwitchTab9 => self.select_tab(8),
+            Action::SwitchTab10 => self.select_tab(9),
+            Action::SwitchTabLast => self.select_tab(self.tabs.len().saturating_sub(1)),
             Action::Fullscreen => {
                 self.fullscreen = !self.fullscreen;
                 self.settle = SETTLE_FRAMES;
             }
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-            _ => {}
+            _ => {
+                let Some(pane) = self.tabs.current_mut() else { return };
+                match action {
+                    Action::Copy => pane.copy(ctx),
+                    Action::Paste => pane.paste(ctx),
+                    Action::SelectAll => pane.select_all(),
+                    Action::Search => pane.open_search(),
+                    _ => {}
+                }
+            }
+        }
+        if self.tabs.current() != current {
+            self.focus_terminal = true;
         }
     }
 
-    fn replace_exited_shell(&mut self, ctx: &egui::Context) {
-        if !self.pane.exited() {
-            return;
+    fn bar_event(&mut self, ctx: &egui::Context, event: BarEvent) {
+        self.focus_terminal = true;
+        match event {
+            BarEvent::New => self.open_tab(ctx),
+            BarEvent::Select(i) => self.select_tab(i),
+            BarEvent::Close(i) => self.close_tab(ctx, i),
+            BarEvent::Move { from, to } => self.tabs.move_to(from, to),
+            BarEvent::StartRename(i) => self.start_rename(i),
+            BarEvent::Rename(i, name) => self.tabs.rename(i, &name),
+            BarEvent::CancelRename => {}
         }
-        match Pane::spawn(self.next_pane, &self.config, None, ctx) {
-            Ok(pane) => {
-                self.pane = pane;
-                self.next_pane += 1;
-                let change = self.visibility.hide();
-                self.apply(ctx, change);
+    }
+
+    /// Reads shells that are not on screen, and closes the tabs of those that ended.
+    fn update_panes(&mut self, ctx: &egui::Context) {
+        let shown = self.visibility.visible().then_some(self.tabs.current());
+        let mut titles = vec![];
+        let mut exited = vec![];
+        for (i, pane) in self.tabs.iter_mut().enumerate() {
+            if shown != Some(i) && pane.pump() {
+                ctx.request_repaint();
             }
-            Err(e) => {
-                eprintln!("guake2: {e}");
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+            titles.push(pane.title().to_owned());
+            if pane.exited() {
+                exited.push(i);
             }
+        }
+        for (i, title) in titles.iter().enumerate() {
+            self.tabs.set_title(i, title);
+        }
+        for i in exited.into_iter().rev() {
+            self.close_tab(ctx, i);
         }
     }
 
@@ -94,7 +186,7 @@ impl App {
                 None
             }
             Command::Notice(text) => {
-                eprintln!("guake2: {text}");
+                self.notice = Some(text);
                 None
             }
         };
@@ -104,6 +196,9 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context, change: Option<Change>) {
         match change {
             Some(Change::Show) => {
+                if self.tabs.is_empty() {
+                    self.open_tab(ctx);
+                }
                 self.place(ctx);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -115,7 +210,7 @@ impl App {
         }
     }
 
-    fn place(&self, ctx: &egui::Context) {
+    fn place(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.config.on_top {
             WindowLevel::AlwaysOnTop
@@ -133,7 +228,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x / scale, y / scale)));
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w / scale, h / scale)));
             }
-            Err(e) => eprintln!("guake2: {e}"),
+            Err(e) => self.notice = Some(e),
         }
     }
 
@@ -164,10 +259,7 @@ impl eframe::App for App {
             self.act(ctx, action);
         }
         self.watch_focus(ctx);
-        if !self.visibility.visible() && self.pane.pump() {
-            ctx.request_repaint();
-        }
-        self.replace_exited_shell(ctx);
+        self.update_panes(ctx);
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -189,6 +281,20 @@ impl eframe::App for App {
             self.place(&ctx);
             ctx.request_repaint();
         }
-        self.pane.show(ui, std::mem::take(&mut self.focus_terminal));
+        let labels: Vec<_> = (0..self.tabs.len()).map(|i| self.tabs.label(i)).collect();
+        let event = egui::Panel::bottom("tabs")
+            .show(ui, |ui| ui::tab_bar(ui, &labels, self.tabs.current(), &mut self.rename))
+            .inner;
+        if let Some(event) = event {
+            self.bar_event(&ctx, event);
+        }
+        let nothing_focused = ctx.memory(|m| m.focused().is_none());
+        let focus = std::mem::take(&mut self.focus_terminal) || nothing_focused;
+        if let Some(pane) = self.tabs.current_mut() {
+            pane.show(ui, focus && self.rename.is_none());
+        }
+        if self.notice.as_ref().is_some_and(|text| ui::notice(&ctx, text)) {
+            self.notice = None;
+        }
     }
 }
