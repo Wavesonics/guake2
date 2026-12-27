@@ -6,6 +6,11 @@ license = "GPL-2.0-or-later"
 description = "Drop-down terminal for GNOME, a Rust port of Guake"
 
 [dependencies]
+ashpd = { version = "0.14", features = ["global_shortcuts"] }
+eframe = "0.37"
 egui = "0.37"
 serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 toml = "1"
+x11rb = { version = "0.14", features = ["randr"] }
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
