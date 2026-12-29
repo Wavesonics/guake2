@@ -12,5 +12,6 @@ pub mod shortcut;
 pub mod tab;
 pub mod tabs;
 pub mod ui;
+pub mod update;
 pub mod visibility;
 pub mod x11;
