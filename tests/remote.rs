@@ -39,6 +39,7 @@ fn commands_reach_the_single_running_instance() {
         ("Toggle", Command::Toggle),
         ("Show", Command::Show),
         ("Hide", Command::Hide),
+        ("CheckForUpdates", Command::CheckForUpdates),
         ("Quit", Command::Quit),
     ] {
         remote::call(method).unwrap();

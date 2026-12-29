@@ -327,6 +327,7 @@ impl App {
             Command::Toggle => self.visibility.toggle(Instant::now()),
             Command::Show => self.visibility.show(),
             Command::Hide => self.visibility.hide(),
+            Command::CheckForUpdates => self.visibility.show(),
             Command::Quit => {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 None
