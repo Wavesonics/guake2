@@ -34,6 +34,7 @@ pub struct Config {
     /// Preferred show/hide key. GNOME owns the binding once the user accepts it.
     /// Empty for none.
     pub toggle: String,
+    pub check_for_updates: bool,
     pub shortcuts: Bindings,
 }
 
@@ -55,6 +56,7 @@ impl Default for Config {
             bold_is_bright: false,
             copy_on_select: false,
             toggle: "F12".into(),
+            check_for_updates: true,
             shortcuts: default_bindings(),
         }
     }
@@ -151,6 +153,12 @@ fn path_in(xdg: Option<OsString>, home: OsString) -> PathBuf {
 mod tests {
     use super::*;
     use crate::shortcut::Action;
+
+    #[test]
+    fn update_checks_can_be_turned_off() {
+        assert!(parse("").unwrap().check_for_updates);
+        assert!(!parse("check_for_updates = false").unwrap().check_for_updates);
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

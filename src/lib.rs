@@ -13,5 +13,6 @@ pub mod tab;
 pub mod tabs;
 pub mod ui;
 pub mod update;
+pub mod updater;
 pub mod visibility;
 pub mod x11;

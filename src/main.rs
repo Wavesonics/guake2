@@ -16,6 +16,7 @@ Commands:
   toggle   Show or hide the terminal
   show     Show the terminal
   hide     Hide the terminal
+  update   Check for a new version
   quit     Close guake2 and its shells";
 
 fn main() -> ExitCode {
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         ["toggle"] => remote::call("Toggle"),
         ["show"] => remote::call("Show"),
         ["hide"] => remote::call("Hide"),
+        ["update"] => remote::call("CheckForUpdates"),
         ["quit"] => remote::call("Quit"),
         ["-h" | "--help"] => {
             println!("{USAGE}");

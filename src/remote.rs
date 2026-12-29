@@ -15,6 +15,7 @@ pub enum Command {
     Toggle,
     Show,
     Hide,
+    CheckForUpdates,
     Quit,
     /// A message to show the user.
     Notice(String),
@@ -53,6 +54,9 @@ impl Service {
     }
     fn hide(&self) {
         self.0.send(Command::Hide);
+    }
+    fn check_for_updates(&self) {
+        self.0.send(Command::CheckForUpdates);
     }
     fn quit(&self) {
         self.0.send(Command::Quit);
