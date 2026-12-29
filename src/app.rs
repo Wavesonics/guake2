@@ -333,11 +333,13 @@ impl App {
             UpdateEvent::Update => self.updater.update(),
             UpdateEvent::Later => self.updater.later(),
             UpdateEvent::Dismiss => self.updater.dismiss(),
-            UpdateEvent::AskRestart => self.updater.ask_restart(),
+            UpdateEvent::AskRestart => self.updater.ask_restart(Instant::now()),
             UpdateEvent::CancelRestart => self.updater.cancel_restart(),
             UpdateEvent::Restart => {
-                self.restart.set(true);
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                if self.updater.confirm_restart(Instant::now()) {
+                    self.restart.set(true);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             UpdateEvent::OpenPage(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
         }

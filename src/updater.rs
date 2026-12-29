@@ -1,13 +1,16 @@
 //! The update flow: check, offer, install. Slow work runs on threads and reports back as events.
 use crate::update::{self, Release, Result, State};
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often to see whether a check is due, and so how soon a failed one is retried.
 const TICK: Duration = Duration::from_secs(600);
+/// "Restart" appears where "Restart now" was, so the second click of a double-click lands on it.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const RELEASES_PAGE: &str = "https://github.com/Wavesonics/guake2/releases";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub struct Updater {
     installed_version: String,
     status: Status,
     checking: bool,
+    asked_restart: Option<Instant>,
     /// The user asked for the running check, so report how it ends.
     report: bool,
     tx: Sender<Event>,
@@ -73,6 +77,7 @@ impl Updater {
             installed_version: env!("CARGO_PKG_VERSION").into(),
             status: Status::Idle,
             checking: false,
+            asked_restart: None,
             report: false,
             tx,
             events,
@@ -141,10 +146,17 @@ impl Updater {
         };
     }
 
-    pub fn ask_restart(&mut self) {
+    pub fn ask_restart(&mut self, now: Instant) {
         if self.status == Status::Installed {
+            self.asked_restart = Some(now);
             self.status = Status::ConfirmRestart;
         }
+    }
+
+    /// Whether to restart now that the user agreed.
+    pub fn confirm_restart(&self, now: Instant) -> bool {
+        self.status == Status::ConfirmRestart
+            && self.asked_restart.is_some_and(|asked| now.duration_since(asked) >= DOUBLE_CLICK)
     }
 
     pub fn cancel_restart(&mut self) {
@@ -217,7 +229,7 @@ impl Updater {
             Ok(_) => self.remembered(now),
             Err(error) if report => Status::Failed { error, page_url: RELEASES_PAGE.into() },
             Err(error) => {
-                eprintln!("guake2: update check: {error}");
+                log(&format!("update check: {error}"));
                 return;
             }
         };
@@ -231,7 +243,7 @@ impl Updater {
                 Status::Installed
             }
             Err(error) => {
-                eprintln!("guake2: update: {error}");
+                log(&format!("update: {error}"));
                 self.state.install_error = Some(error.clone());
                 let page_url = release.page_url.clone();
                 self.save();
@@ -256,7 +268,7 @@ impl Updater {
 
     fn save(&self) {
         if let Err(e) = self.state.save(&self.state_path) {
-            eprintln!("guake2: cannot save {}: {e}", self.state_path.display());
+            log(&format!("cannot save {}: {e}", self.state_path.display()));
         }
     }
 
@@ -284,6 +296,11 @@ fn finish_anyway<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// Unlike `eprintln!`, does not panic when the terminal guake2 was started from is gone.
+fn log(message: &str) {
+    let _ = writeln!(std::io::stderr(), "guake2: {message}");
 }
 
 #[cfg(test)]
@@ -453,13 +470,43 @@ mod tests {
     fn restarting_is_confirmed_first() {
         let dir = TempDir::new().unwrap();
         let mut updater = installing(&dir);
-        updater.ask_restart();
+        let asked = Instant::now();
+        updater.ask_restart(asked);
         assert!(updater.installing(), "only once installed");
         updater.handle(Event::Installed(Ok(())), true, NOW);
-        updater.ask_restart();
+        assert!(!updater.confirm_restart(asked));
+        updater.ask_restart(asked);
         assert_eq!(updater.status(), &Status::ConfirmRestart);
+        assert!(updater.confirm_restart(asked + Duration::from_secs(1)));
         updater.cancel_restart();
         assert_eq!(updater.status(), &Status::Installed);
+    }
+
+    #[test]
+    fn a_double_click_does_not_confirm_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let mut updater = installing(&dir);
+        updater.handle(Event::Installed(Ok(())), true, NOW);
+        let asked = Instant::now();
+        updater.ask_restart(asked);
+        assert!(!updater.confirm_restart(asked + Duration::from_millis(400)));
+        assert_eq!(updater.status(), &Status::ConfirmRestart);
+    }
+
+    /// As when the terminal guake2 was started from has closed. Runs the tests that report
+    /// failures again, in a process that cannot write to stderr.
+    #[test]
+    fn failures_without_a_working_stderr_do_not_crash() {
+        for test in ["a_failed_automatic_check_is_silent", "an_install_failure_shows"] {
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test, "--nocapture"])
+                .stderr(full)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+        }
     }
 
     #[test]
