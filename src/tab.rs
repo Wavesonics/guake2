@@ -31,6 +31,10 @@ impl Tab {
         self.panes.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.panes.len()
+    }
+
     pub fn focused(&self) -> u64 {
         self.focused
     }
