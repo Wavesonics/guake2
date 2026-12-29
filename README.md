@@ -35,6 +35,7 @@ If F12 cannot be set up, add a custom shortcut in Settings > Keyboard that runs 
 | `guake2` | Start, or show the running terminal |
 | `guake2 toggle` | Show or hide |
 | `guake2 show`, `guake2 hide` | |
+| `guake2 update` | Check for a new version |
 | `guake2 quit` | Quit, closing all shells |
 
 ## Settings
@@ -48,6 +49,7 @@ opacity = 90                # background only; text stays solid
 on_top = true
 hide_on_focus_loss = false  # hide when you click another window
 start_fullscreen = false    # applies at the next start
+check_for_updates = true    # once a day, see Updates
 toggle = "F12"              # suggested key, "" for none; applies at the next start
 font = "Monospace"          # or an installed font, such as "Ubuntu Mono"
 font_size = 10.0
@@ -94,6 +96,15 @@ new-tab = ["<Control><Shift>t", "<Control>n"]
 quit = []
 ```
 
+## Updates
+
+Once a day guake2 asks GitHub for the latest release, and offers a newer one at the right end of the tab bar.
+
+- **Update** downloads it, verifies its checksum and runs its installer. Your shells keep running, and the new version starts the next time guake2 does. **Restart now** starts it at once, closing your shells after asking.
+- **Later** hides that version for a week.
+
+Run `guake2 update` to check at any time. To stop the daily check, set `check_for_updates = false`. This works for releases installed with `./install.sh`, not for copies built from source.
+
 ## Known limits
 
 - The window runs through XWayland, because GNOME does not let Wayland windows place themselves.
@@ -108,7 +119,9 @@ Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit 
 git tag 0.2.0 && git push origin main 0.2.0
 ```
 
-GitHub Actions checks the tag, runs the tests and publishes the tarball. A suffix such as `0.2.0-rc.1` makes a prerelease.
+GitHub Actions checks the tag, runs the tests and publishes the tarball. A suffix such as `0.2.0-rc.1` makes a prerelease, which is not offered as an update.
+
+Installed copies update themselves from these releases, so keep the tarball's name, its top folder, and `install.sh --update` as they are.
 
 ## License
 

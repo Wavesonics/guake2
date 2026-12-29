@@ -8,10 +8,14 @@ use crate::remote::{Command, Remote};
 use crate::shortcut::{Action, Keys, text_field_clipboard};
 use crate::tab::Tab;
 use crate::tabs::Tabs;
-use crate::ui::{self, BarEvent, Rename};
+use crate::ui::{self, BarEvent, Rename, UpdateEvent};
+use crate::update;
+use crate::updater::Updater;
 use crate::visibility::{Change, Visibility};
 use crate::x11;
 use eframe::egui::{self, ViewportCommand, WindowLevel, pos2, vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -44,13 +48,23 @@ pub struct App {
     focus_terminal: bool,
     keys: Keys,
     actions: Vec<Action>,
+    updater: Updater,
+    /// Quit when the running install ends.
+    closing: bool,
+    /// Tells `main` to start guake2 again after it quits.
+    restart: Rc<Cell<bool>>,
     /// Serves D-Bus until dropped.
     remote: Remote,
     _watcher: Option<Watcher>,
 }
 
 impl App {
-    pub fn new(commands: Receiver<Command>, remote: Remote, ctx: &egui::Context) -> Self {
+    pub fn new(
+        commands: Receiver<Command>,
+        remote: Remote,
+        restart: Rc<Cell<bool>>,
+        ctx: &egui::Context,
+    ) -> Self {
         ui::setup(ctx);
         let path = config::path();
         let (tx, saved_settings) = channel();
@@ -63,7 +77,18 @@ impl App {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(settings_message(&e))),
         };
+        let wake = ctx.clone();
+        let updater = Updater::new(
+            update::state_path(),
+            update::supported(),
+            config.check_for_updates,
+            move || wake.request_repaint(),
+        );
+        updater.start();
         let mut app = Self {
+            updater,
+            closing: false,
+            restart,
             tabs: Tabs::default(),
             next_pane: 0,
             rename: None,
@@ -299,6 +324,36 @@ impl App {
             BarEvent::StartRename(i) => self.start_rename(i),
             BarEvent::Rename(i, name) => self.tabs.rename(i, &name),
             BarEvent::CancelRename => {}
+            BarEvent::Updater(event) => self.update_event(ctx, event),
+        }
+    }
+
+    fn update_event(&mut self, ctx: &egui::Context, event: UpdateEvent) {
+        match event {
+            UpdateEvent::Update => self.updater.update(),
+            UpdateEvent::Later => self.updater.later(),
+            UpdateEvent::Dismiss => self.updater.dismiss(),
+            UpdateEvent::AskRestart => self.updater.ask_restart(),
+            UpdateEvent::CancelRestart => self.updater.cancel_restart(),
+            UpdateEvent::Restart => {
+                self.restart.set(true);
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            UpdateEvent::OpenPage(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+        }
+    }
+
+    /// Puts off quitting, however it was asked for, until a running install ends.
+    fn finish_update_before_closing(&mut self, ctx: &egui::Context) {
+        if self.updater.installing() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.closing = true;
+                let change = self.visibility.hide();
+                self.apply(ctx, change);
+            }
+        } else if std::mem::take(&mut self.closing) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -327,7 +382,10 @@ impl App {
             Command::Toggle => self.visibility.toggle(Instant::now()),
             Command::Show => self.visibility.show(),
             Command::Hide => self.visibility.hide(),
-            Command::CheckForUpdates => self.visibility.show(),
+            Command::CheckForUpdates => {
+                self.updater.check_now();
+                self.visibility.show()
+            }
             Command::Quit => {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 None
@@ -343,6 +401,7 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context, change: Option<Change>) {
         match change {
             Some(Change::Show) => {
+                self.closing = false;
                 if self.tabs.is_empty() {
                     self.open_tab(ctx);
                 }
@@ -416,6 +475,8 @@ impl eframe::App for App {
         for action in std::mem::take(&mut self.actions) {
             self.act(ctx, action);
         }
+        self.updater.poll(self.config.check_for_updates);
+        self.finish_update_before_closing(ctx);
         self.watch_focus(ctx);
         self.update_panes(ctx);
     }
@@ -443,8 +504,10 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         let labels: Vec<_> = (0..self.tabs.len()).map(|i| self.tabs.label(i)).collect();
+        let shells = self.tabs.iter_mut().map(|tab| tab.len()).sum();
+        let (current, status) = (self.tabs.current(), self.updater.status());
         let event = egui::Panel::bottom("tabs")
-            .show(ui, |ui| ui::tab_bar(ui, &labels, self.tabs.current(), &mut self.rename))
+            .show(ui, |ui| ui::tab_bar(ui, &labels, current, &mut self.rename, status, shells))
             .inner;
         if let Some(event) = event {
             self.bar_event(&ctx, event);

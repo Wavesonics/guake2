@@ -1,10 +1,17 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu::PresentMode;
 use guake2::app::App;
-use guake2::remote::{self, APP_ID, ServeError};
+use guake2::remote::{self, APP_ID, Command, ServeError};
+use guake2::update;
+use std::cell::Cell;
+use std::os::unix::process::CommandExt;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::mpsc;
 use winit::platform::x11::EventLoopBuilderExtX11;
+
+/// Starts like no command, but shows the terminal.
+const RESTARTED: &str = "--restarted";
 
 const USAGE: &str = "\
 Usage: guake2 [COMMAND]
@@ -23,7 +30,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        [] => run(),
+        [] => run(false),
+        [RESTARTED] => run(true),
         ["toggle"] => remote::call("Toggle"),
         ["show"] => remote::call("Show"),
         ["hide"] => remote::call("Hide"),
@@ -48,9 +56,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(show: bool) -> Result<(), String> {
     let ctx = egui::Context::default();
     let (tx, rx) = mpsc::channel();
+    if show {
+        let _ = tx.send(Command::Show);
+    }
     let wake = ctx.clone();
     let remote = match remote::serve(tx, move || wake.request_repaint()) {
         Ok(remote) => remote,
@@ -78,11 +89,19 @@ fn run() -> Result<(), String> {
     // Each key press makes a round trip to the input method. Waiting for the screen refresh in
     // between would let only one key event through per frame.
     options.wgpu_options.surface.present_mode = PresentMode::AutoNoVsync;
+    let restart = Rc::new(Cell::new(false));
+    let app_restart = restart.clone();
     eframe::run_native_ext(
         APP_ID,
         options,
         Some(ctx),
-        Box::new(|cc| Ok(Box::new(App::new(rx, remote, &cc.egui_ctx)))),
+        Box::new(|cc| Ok(Box::new(App::new(rx, remote, app_restart, &cc.egui_ctx)))),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if restart.get() {
+        // Not the current program, whose file the update replaced.
+        let error = std::process::Command::new(update::installed_program()).arg(RESTARTED).exec();
+        return Err(format!("cannot restart: {error}"));
+    }
+    Ok(())
 }
