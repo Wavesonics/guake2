@@ -121,7 +121,7 @@ git tag 0.2.0 && git push origin main 0.2.0
 
 GitHub Actions checks the tag, runs the tests and publishes the tarball. A suffix such as `0.2.0-rc.1` makes a prerelease, which is not offered as an update.
 
-Installed copies update themselves from these releases, so keep the tarball's name, its top folder, and `install.sh --update` as they are.
+Installed copies update themselves from these releases, so keep the tarball's name, its top folder, `install.sh --update` and `guake2 --restarted` as they are.
 
 ## License
 
